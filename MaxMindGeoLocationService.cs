@@ -8,6 +8,9 @@ namespace GeoLocationFilter.Services
     {
         Task<string?> GetCountryCodeAsync(string ipAddress);
         bool IsReady { get; }
+
+        /// <summary>When MaxMind built the loaded database, null when none is loaded.</summary>
+        DateTime? DatabaseBuildDate { get; }
     }
 
     public class MaxMindGeoLocationService : IGeoLocationService, IDisposable
@@ -27,6 +30,11 @@ namespace GeoLocationFilter.Services
 
         private static readonly Gauge DatabaseLoadTime = Metrics
             .CreateGauge("geoguard_maxmind_database_load_timestamp", "Last database load time");
+
+        private static readonly Gauge DatabaseBuildTime = Metrics
+            .CreateGauge("geoguard_maxmind_database_build_timestamp", "When MaxMind built the loaded database");
+
+        public DateTime? DatabaseBuildDate => Volatile.Read(ref _reader)?.Metadata.BuildDate;
 
         public bool IsReady => Volatile.Read(ref _reader) != null;
 
@@ -57,6 +65,7 @@ namespace GeoLocationFilter.Services
                 DisposeLater(oldReader);
 
                 DatabaseLoadTime.SetToCurrentTimeUtc();
+                DatabaseBuildTime.SetToTimeUtc(new DateTimeOffset(DateTime.SpecifyKind(newReader.Metadata.BuildDate, DateTimeKind.Utc)));
 
                 _logger.LogInformation("MaxMind database loaded successfully from {DatabasePath}", _databasePath);
                 _logger.LogInformation("Database metadata: Type: {DatabaseType}, Build: {BuildDate}",

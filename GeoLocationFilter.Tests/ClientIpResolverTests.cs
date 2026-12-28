@@ -7,9 +7,13 @@ namespace GeoLocationFilter.Tests
     public class ClientIpResolverTests
     {
         private static ClientIpResolver CreateResolver(params string[] trustedProxies)
+            => CreateResolver(SecurityOptions.ClientIpHeaderDefaults, trustedProxies);
+
+        private static ClientIpResolver CreateResolver(IEnumerable<string> headers, string[] trustedProxies)
         {
             var options = new SecurityOptions
             {
+                ClientIpHeaders = [.. headers],
                 TrustedProxies = trustedProxies.Length > 0
                     ? [.. trustedProxies]
                     : [.. SecurityOptions.PrivateNetworkDefaults]
@@ -48,13 +52,16 @@ namespace GeoLocationFilter.Tests
         }
 
         [Fact]
-        public void TrustedProxy_PrefersCfConnectingIp()
+        public void CfConnectingIp_IsIgnoredUnlessConfigured()
         {
+            // Traefik passes this header through unchanged, so any client can set it
             var context = CreateContext("10.0.0.2",
                 ("CF-Connecting-IP", "198.51.100.1"),
                 ("X-Real-IP", "203.0.113.7"));
 
-            Assert.Equal("198.51.100.1", CreateResolver().GetClientIp(context));
+            Assert.Equal("203.0.113.7", CreateResolver().GetClientIp(context));
+            context.Items.Clear();
+            Assert.Equal("198.51.100.1", CreateResolver(["CF-Connecting-IP", "X-Real-IP"], []).GetClientIp(context));
         }
 
         [Fact]

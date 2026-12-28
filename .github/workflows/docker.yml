@@ -2,11 +2,11 @@ name: Build and Push Docker Image and Create Release
 
 on:
   push:
-    branches: 
-      - main
-      - master
-    tags: 
+    branches:
+      - '**'
+    tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
 env:
@@ -14,147 +14,91 @@ env:
   IMAGE_NAME: ${{ github.repository_owner }}/geolocationfilter
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
-      
+      contents: read
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          fetch-depth: 0  # Potřebné pro správné tagy
-      
-      - name: List files (debug)
-        run: |
-          echo "Current directory:"
-          pwd
-          echo "Files in root:"
-          ls -la
-          echo "Files in GeoLocationFilter:"
-          ls -la GeoLocationFilter/ || echo "GeoLocationFilter directory not found"
-          echo "Checking for Dockerfile:"
-          ls -la GeoLocationFilter/Dockerfile || echo "Dockerfile not found"
-      
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore GeoLocationFilter.sln
+
+      - name: Build
+        run: dotnet build GeoLocationFilter.sln --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test GeoLocationFilter.sln --configuration Release --no-build
+
+  # Publishes only for a v* tag or a manual run, and only when the tests passed.
+  build:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          platforms: linux/amd64,linux/arm64
-      
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      
+
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          flavor: |
-            latest=auto
           tags: |
-            type=ref,event=branch
+            # Tag push (v1.2.0) → 1.2.0, 1.2, 1 and latest.
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix={{branch}}-,suffix=-{{date 'YYYYMMDD'}},enable={{is_default_branch}}
-      
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+            # Manual workflow_dispatch on a branch → branch name only, never latest.
+            type=ref,event=branch
+
       - name: Build and push Docker image
-        id: build
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
-          context: .  # Context je adresář s Dockerfile
+          context: .
           file: ./Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          platforms: linux/amd64,linux/arm64  # Multi-platform build
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          build-args: |
-            BUILDTIME=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
-            VERSION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
-            REVISION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.revision'] }}
-            BUILD_CONFIGURATION=Release
+          platforms: linux/amd64,linux/arm64
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
-          name: "GeoLocationFilter API ${{ github.ref_name }}"
+          name: Release ${{ github.ref_name }}
           generate_release_notes: true
-          files: |
-            sbom.spdx.json
-            docker-compose.yml
-          body: |
-            ## 🐳 Docker Image
-            
-            ```bash
-            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
-            ```
-            
-            ## 🚀 Quick Start
-            
-            ```bash
-            # Using docker-compose
-            curl -O https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/docker-compose.yml
-            echo "MAXMIND_LICENSE_KEY=your_key" > .env
-            docker compose up -d
-            
-            # Using docker run
-            docker run -d \
-              --name geolocationfilter \
-              -p 127.0.0.1:8080:8080 \
-              -e ALLOWED_COUNTRIES=CZ,SK,DE \
-              -e BLOCKED_COUNTRIES=CN,RU \
-              ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
-            ```
-            
-            ## 📊 Available Tags
-            
-            - `latest` - Latest stable release
-            - `${{ github.ref_name }}` - This specific version
-            - Multi-arch support: `linux/amd64`, `linux/arm64`
-            
-            ## 🔧 Configuration
-            
-            See [README.md](https://github.com/${{ github.repository }}/blob/main/README.md) for full configuration options.
-      
-      - name: Update Docker Hub Description
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: peter-evans/dockerhub-description@v4
-        continue-on-error: true
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ github.repository }}
-          short-description: "Traefik middleware for geo-filtering requests"
-          readme-filepath: ./README.md
-      
-      - name: Security scan
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: anchore/scan-action@v3
-        continue-on-error: true
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
-          fail-build: false
-          severity-cutoff: high
-      
-      - name: Post-build summary
-        run: |
-          echo "## 🎉 Build Summary" >> $GITHUB_STEP_SUMMARY
-          echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tags | \`${{ steps.meta.outputs.tags }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Platforms | \`linux/amd64,linux/arm64\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Digest | \`${{ steps.build.outputs.digest }}\` |" >> $GITHUB_STEP_SUMMARY
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            echo "| Release | [View Release](https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}) |" >> $GITHUB_STEP_SUMMARY
-          fi
+          files: docker-compose.yml

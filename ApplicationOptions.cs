@@ -31,11 +31,21 @@ namespace GeoLocationFilter
         public List<string> LocalIps { get; set; } = [];
 
         /// <summary>
-        /// Networks whose forwarding headers (X-Forwarded-For, X-Real-IP, CF-Connecting-IP)
-        /// are trusted. Requests arriving directly from other addresses use the socket
+        /// Networks whose forwarding headers (see <see cref="ClientIpHeaders"/>) are trusted. Requests arriving directly from other addresses use the socket
         /// address and their headers are ignored, so clients cannot spoof their IP.
         /// </summary>
         public List<string> TrustedProxies { get; set; } = [];
+
+        /// <summary>Default for <see cref="ClientIpHeaders"/>.</summary>
+        public static readonly IReadOnlyList<string> ClientIpHeaderDefaults = ["X-Real-IP", "X-Forwarded-For"];
+
+        /// <summary>
+        /// Headers that carry the client IP, in order of preference. List only headers the
+        /// proxy overwrites: anything it passes through unchanged is under the client's
+        /// control. That is why CF-Connecting-IP is not a default — add it only when
+        /// all traffic really comes through Cloudflare.
+        /// </summary>
+        public List<string> ClientIpHeaders { get; set; } = [];
 
         public bool BlockUnknown { get; set; } = true;
         public List<string> AllowedCountries { get; set; } = [];

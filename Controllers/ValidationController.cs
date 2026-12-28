@@ -54,10 +54,11 @@ namespace GeoLocationFilter.Controllers
 
             var clientIp = clientIpResolver.GetClientIp(HttpContext);
             var forwardedHost = Request.Headers["X-Forwarded-Host"].FirstOrDefault();
-            var forwardedUri = Request.Headers["X-Forwarded-Uri"].FirstOrDefault();
+            // Without the query string: it may contain tokens that must not end up in logs.
+            var forwardedUri = Request.Headers["X-Forwarded-Uri"].FirstOrDefault()?.Split('?')[0];
             var userAgent = Request.Headers.UserAgent.FirstOrDefault();
 
-            logger.LogInformation("Validating request: IP={ClientIp}, Host={ForwardedHost}, URI={ForwardedUri}",
+            logger.LogDebug("Validating request: IP={ClientIp}, Host={ForwardedHost}, URI={ForwardedUri}",
                 clientIp, forwardedHost, forwardedUri);
 
             var securityOptions = CreateSecurityOptionsFromQuery(
@@ -79,8 +80,8 @@ namespace GeoLocationFilter.Controllers
 
                 if (blockResult.IsBlocked)
                 {
-                    logger.LogWarning("Request blocked: IP={ClientIp}, Country={CountryCode}, Reason={Reason}",
-                        clientIp, blockResult.CountryCode, blockResult.Reason);
+                    logger.LogWarning("Request blocked: IP={ClientIp}, Country={CountryCode}, Reason={Reason}, Host={ForwardedHost}, URI={ForwardedUri}",
+                        clientIp, blockResult.CountryCode, blockResult.Reason, forwardedHost, forwardedUri);
                     return StatusCode(403, new { message = "Access denied", country = blockResult.CountryCode, reason = blockResult.Reason, ipAddress = clientIp });
                 }
 
@@ -224,16 +225,19 @@ namespace GeoLocationFilter.Controllers
 
             if (countryCode != null)
             {
-                cache.Set(cacheKey, countryCode, CacheTimeout);
+                cache.Set(cacheKey, countryCode, CacheEntry(CacheTimeout));
                 logger.LogDebug("Cached country code for IP {IpAddress}: {CountryCode}", ipAddress, countryCode);
             }
             else
             {
                 // Negative cache so repeated requests from unresolvable IPs don't hammer the fallback API
-                cache.Set(cacheKey, (string?)null, NegativeCacheTimeout);
+                cache.Set(cacheKey, (string?)null, CacheEntry(NegativeCacheTimeout));
             }
             return countryCode;
         }
+
+        private static MemoryCacheEntryOptions CacheEntry(TimeSpan lifetime)
+            => new() { AbsoluteExpirationRelativeToNow = lifetime, Size = 1 };
 
         private Task<string?> MaxMind(string ipAddress)
             => locationService.GetCountryCodeAsync(ipAddress);

@@ -26,6 +26,8 @@ namespace GeoLocationFilter
                     options.LocalIps = [.. SecurityOptions.PrivateNetworkDefaults];
                 if (options.TrustedProxies.Count == 0)
                     options.TrustedProxies = [.. SecurityOptions.PrivateNetworkDefaults];
+                if (options.ClientIpHeaders.Count == 0)
+                    options.ClientIpHeaders = [.. SecurityOptions.ClientIpHeaderDefaults];
             });
 
             builder.Services.AddSingleton<IClientIpResolver, ClientIpResolver>();
@@ -57,21 +59,10 @@ namespace GeoLocationFilter
                                 QueueLimit = 0
                             })));
 
-                options.AddFixedWindowLimiter("validation", options =>
-                {
-                    options.PermitLimit = builder.Configuration.GetValue<int>("RateLimit:Validation:PermitLimit", 100);
-                    options.Window = TimeSpan.FromMinutes(builder.Configuration.GetValue<int>("RateLimit:Validation:WindowMinutes", 1));
-                    options.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-                    options.QueueLimit = 0;
-                });
-
-                options.AddFixedWindowLimiter("health", options =>
-                {
-                    options.PermitLimit = builder.Configuration.GetValue<int>("RateLimit:Health:PermitLimit", 20);
-                    options.Window = TimeSpan.FromMinutes(builder.Configuration.GetValue<int>("RateLimit:Health:WindowMinutes", 1));
-                    options.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-                    options.QueueLimit = 0;
-                });
+                // Partitioned by client IP as well. AddFixedWindowLimiter would create a single
+                // counter shared by everybody, so one noisy client could lock out all others.
+                AddPerClientLimiter(options, builder.Configuration, "validation", "RateLimit:Validation", 100);
+                AddPerClientLimiter(options, builder.Configuration, "health", "RateLimit:Health", 20);
 
                 options.OnRejected = async (context, token) =>
                 {
@@ -93,7 +84,8 @@ namespace GeoLocationFilter
                     if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfterTmp))
                     {
                         retryAfter = retryAfterTmp;
-                        context.HttpContext.Response.Headers.RetryAfter = retryAfter.TotalSeconds.ToString();
+                        // Retry-After must be a whole number of seconds
+                        context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
                     }
 
                     context.HttpContext.Response.Headers.AddOrReplace("X-RateLimit-Remaining", "0");
@@ -113,7 +105,8 @@ namespace GeoLocationFilter
             builder.Services.AddMetrics();
             builder.Services.AddHealthChecks()
                 .AddCheck<MaxMindDatabaseHealthCheck>("maxmind-database");
-            builder.Services.AddMemoryCache();
+            // Bounded, so that a scan from many addresses cannot exhaust memory (one entry per IP).
+            builder.Services.AddMemoryCache(options => options.SizeLimit = 100_000);
             builder.Services.AddHttpClient("GeoApi", client =>
             {
                 client.Timeout = TimeSpan.FromSeconds(5);
@@ -141,6 +134,17 @@ namespace GeoLocationFilter
             app.MapControllers();
 
             app.Run();
+        }
+
+        private static void AddPerClientLimiter(
+            RateLimiterOptions options, IConfiguration configuration, string policy, string section, int defaultLimit)
+        {
+            var permitLimit = configuration.GetValue($"{section}:PermitLimit", defaultLimit);
+            var window = TimeSpan.FromMinutes(configuration.GetValue($"{section}:WindowMinutes", 1));
+
+            options.AddPolicy(policy, context => RateLimitPartition.GetFixedWindowLimiter(
+                GetClientIpAddress(context),
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = permitLimit, Window = window, QueueLimit = 0 }));
         }
 
         private static string GetClientIpAddress(HttpContext context)
@@ -188,6 +192,8 @@ namespace GeoLocationFilter
                 $"{SecurityOptions.SectionName}:{nameof(SecurityOptions.LocalIps)}", configuration);
             HandleArrayEnvironmentVariable("TRUSTED_PROXIES",
                 $"{SecurityOptions.SectionName}:{nameof(SecurityOptions.TrustedProxies)}", configuration);
+            HandleArrayEnvironmentVariable("CLIENT_IP_HEADERS",
+                $"{SecurityOptions.SectionName}:{nameof(SecurityOptions.ClientIpHeaders)}", configuration);
         }
         private static void HandleArrayEnvironmentVariable(string envKey, string configPath, IConfiguration configuration)
         {

@@ -95,43 +95,24 @@ docker run -p 8080:8080 \
 
 ### Portainer Stack
 
-```yaml
-version: '3.8'
+Paste [docker-compose.yml](docker-compose.yml) into *Stacks → Add stack → Web editor* and adjust the countries and the path to the database. The image is public, no registry login is needed.
 
-services:
-  geolocationfilter:
-    image: ghcr.io/mklouda4/geolocationfilter:latest
-    container_name: geolocationfilter
-    ports:
-      - "${HTTP_PORT:-8091}:8080"
-    environment:
-      # Application Settings
-      - TZ=Europe/Prague
-      - ASPNETCORE_ENVIRONMENT=Production
-      - ASPNETCORE_URLS=http://+:8080
-      
-      # Security Configuration
-      - BLOCK_UNKNOWN=true
-      - IGNORE_LOCAL_IPS=true
-      - ALLOWED_COUNTRIES=CZ,SK
-      - BLOCKED_COUNTRIES=CN,RU
-      - LOCAL_IPS=127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
-      # Networks allowed to set X-Forwarded-For / X-Real-IP / CF-Connecting-IP
-      - TRUSTED_PROXIES=127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
-      
-      # Rate Limiting
-      - RATELIMIT_PERMIT_LIMIT=100
-      - RATELIMIT_WINDOW_MINUTES=1
-      - RATELIMIT_VALIDATION_PERMIT_LIMIT=100
-      - RATELIMIT_VALIDATION_WINDOW_MINUTES=1
-      - RATELIMIT_HEALTH_PERMIT_LIMIT=20
-      - RATELIMIT_HEALTH_WINDOW_MINUTES=1
-      - RATELIMIT_BURST_PERMIT_LIMIT=200
-      - RATELIMIT_BURST_WINDOW_MINUTES=1
-    volumes:
-      - /shared/data/maxmind:/data
-    restart: unless-stopped
+### Traefik
+
+```yaml
+http:
+  middlewares:
+    geofilter:
+      forwardAuth:
+        address: http://localhost:8091/validate
+        authRequestHeaders:
+          - X-Real-IP
+          - X-Forwarded-For
+          - X-Forwarded-Host
+          - X-Forwarded-Uri
 ```
+
+Traefik overwrites `X-Real-IP` and `X-Forwarded-For` unless `forwardedHeaders` trusts the sender. It passes every other header, including `CF-Connecting-IP`, unchanged.
 
 ---
 
@@ -147,10 +128,13 @@ services:
 | `ALLOWED_COUNTRIES` | Comma-separated allowlist | - | `CZ,SK,DE` |
 | `BLOCKED_COUNTRIES` | Comma-separated blocklist | - | `CN,RU,KP` |
 | `LOCAL_IPS` | CIDR ranges for local IPs | Loopback + private ranges | `192.168.0.0/16,10.0.0.0/8` |
-| `TRUSTED_PROXIES` | CIDR ranges of proxies whose forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`) are trusted. Headers from other sources are ignored and the socket address is used instead. | Loopback + private ranges | `10.0.0.0/8` |
+| `TRUSTED_PROXIES` | CIDR ranges of proxies whose forwarding headers (see `CLIENT_IP_HEADERS`) are trusted. Headers from other sources are ignored and the socket address is used instead. | Loopback + private ranges | `10.0.0.0/8` |
+| `CLIENT_IP_HEADERS` | Headers the client IP is read from, in order of preference. List only headers your proxy overwrites. Add `CF-Connecting-IP` only when all traffic comes through Cloudflare. | `X-Real-IP,X-Forwarded-For` | `CF-Connecting-IP` |
 | `FALLBACK_API` | Fallback geolocation API | `https://get.geojs.io/v1/ip/country/{0}` | Custom API URL |
 
 ### Rate Limiting Configuration
+
+All limits are counted for each client IP separately.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -272,7 +256,7 @@ All validation responses include custom headers:
 ```http
 GET /health
 ```
-Returns service health status. Reports `Degraded` when the MaxMind database is not loaded (the service then relies on the fallback API only).
+Returns service health status. Reports `Degraded` when the MaxMind database is not loaded (the service then relies on the fallback API only) or is older than 60 days (the regular update stopped working).
 
 #### **Metrics**
 ```http
@@ -285,6 +269,8 @@ Prometheus-compatible metrics endpoint.
 - `geoguard_cache_hits_total` - Cache hit/miss statistics
 - `geoguard_geo_api_calls_total` - External API call statistics
 - `geoguard_request_duration_seconds` - Request processing time
+- `geoguard_maxmind_database_build_timestamp` - When MaxMind built the loaded database
+- `geoguard_rate_limit_hits_total` - Rejected requests by policy
 
 ---
 
@@ -351,13 +337,13 @@ histogram_quantile(0.95, rate(geoguard_request_duration_seconds_bucket[$__rate_i
 
 ## 🛡️ Security Considerations
 
-- **Trusted Proxies**: Forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`) are honored only when the request arrives from a network listed in `TRUSTED_PROXIES` (default: loopback + private ranges). Direct clients cannot spoof their IP to bypass the filter. If the service is exposed publicly, restrict `TRUSTED_PROXIES` to the actual proxy addresses. Do **not** set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` — it would rewrite the connection address from `X-Forwarded-For` without any proxy validation and bypass this protection.
+- **Trusted Proxies**: Forwarding headers (`CLIENT_IP_HEADERS`, by default `X-Real-IP` and `X-Forwarded-For`) are honored only when the request arrives from a network listed in `TRUSTED_PROXIES` (default: loopback + private ranges). Direct clients cannot spoof their IP to bypass the filter. If the service is exposed publicly, restrict `TRUSTED_PROXIES` to the actual proxy addresses. Do **not** set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` — it would rewrite the connection address from `X-Forwarded-For` without any proxy validation and bypass this protection.
 - **IP Validation**: Supports IPv4 and IPv6 with proper validation
 - **Rate Limiting**: Configurable per-endpoint protection
 - **Private IP Handling**: Automatic detection of local/private networks
 - **Fallback Security**: Graceful handling of database unavailability
 - **Dynamic Configuration**: Query parameters allow real-time policy adjustments
-- **Logging**: Comprehensive security event logging with configuration tracking
+- **Logging**: Blocked requests are logged with IP, country, host and path; the query string is left out because it may contain tokens. Allowed requests are logged only at the `Debug` level
 
 ---
 

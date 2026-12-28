@@ -1,0 +1,29 @@
+# Portainer: Stacks → Add stack → Web editor. The image is public, no registry login is needed.
+services:
+  geolocationfilter:
+    image: ghcr.io/mklouda4/geolocationfilter:1.1.0
+    container_name: geolocationfilter
+    ports:
+      - "8091:8080"
+    environment:
+      TZ: Europe/Prague
+
+      ALLOWED_COUNTRIES: CZ,SK
+      BLOCK_UNKNOWN: "true"
+      IGNORE_LOCAL_IPS: "true"
+      LOCAL_IPS: 127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+
+      # Networks allowed to send the client IP, and the headers it is read from.
+      TRUSTED_PROXIES: 127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+      CLIENT_IP_HEADERS: X-Real-IP,X-Forwarded-For
+
+      # Requests per minute, counted for each client IP separately.
+      RATELIMIT_VALIDATION_PERMIT_LIMIT: "500"
+      RATELIMIT_PERMIT_LIMIT: "500"
+      RATELIMIT_BURST_PERMIT_LIMIT: "1000"
+    volumes:
+      # Directory with GeoLite2-Country.mmdb; mount the directory, not the file, so updates are noticed.
+      - /shared/data/maxmind:/data:ro
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
